@@ -1,0 +1,1521 @@
+Файл SquareArray.java
+package studio.determinant.matrix;
+
+public final class SquareArray {
+    public static final int MAX_ORDER = 10;
+    private final double[][] cells;
+
+    public SquareArray(double[][] source) {
+
+        if (source == null)
+        {
+            throw new IllegalArgumentException("Матрица не задана.");
+        }
+        requireOrder(source.length);
+        cells = new double[source.length][source.length];
+        for (int row = 0; row < source.length; row++) {
+
+            if (source[row] == null || source[row].length != source.length) {
+                throw new IllegalArgumentException("Матрица должна быть квадратной, без пропущенных строк.");
+            }
+
+            for (int col = 0; col < source.length; col++) {
+                if (!Double.isFinite(source[row][col])) {
+                    throw new IllegalArgumentException("Все элементы должны быть конечными числами.");
+                }
+                cells[row][col] = source[row][col];
+            }
+        }
+    }
+
+    public static void requireOrder(int order) {
+        if (order < 1 || order > MAX_ORDER) {
+            throw new IllegalArgumentException("Размер матрицы должен быть от 1 до 10.");
+        }
+    }
+
+    public int order() { return cells.length; }
+
+    public double at(int row, int col) { return cells[row][col]; }
+
+    public double[][] copyCells() {
+        double[][] copy = new double[order()][];
+
+        for (int row = 0; row < order(); row++)
+        {
+            copy[row] = cells[row].clone();
+        }
+
+        return copy;
+    }
+}
+Файл EntryProblem.java
+package studio.determinant.matrix;
+
+public final class EntryProblem extends IllegalArgumentException {
+    private final int row;
+    private final int column;
+
+    public EntryProblem(int row, int column, String reason) {
+        super("Ячейка [" + (row + 1) + ", " + (column + 1) + "]: " + reason);
+        this.row = row;
+        this.column = column;
+    }
+
+    public int row() { return row; }
+
+    public int column() { return column; }
+}
+Файл DecimalInput.java
+package studio.determinant.matrix;
+
+import java.math.BigDecimal;
+import java.util.regex.Pattern;
+
+public final class DecimalInput {
+    public static final int MAX_INPUT_LENGTH = 128;
+    private static final Pattern DECIMAL = Pattern.compile("[+-]?(?:\\d+(?:[.,]\\d*)?|[.,]\\d+)(?:[eE][+-]?\\d+)?");
+
+    private DecimalInput() { }
+
+    public static double parse(String text, int row, int column) {
+        if (text == null || text.isBlank())
+        {
+            throw new EntryProblem(row, column, "введите число; пустое поле не считается нулём.");
+        }
+
+        String normalized = text.strip().replace('−', '-').replace(',', '.');
+
+        if (normalized.length() > MAX_INPUT_LENGTH)
+        {
+            throw new EntryProblem(row, column, "в числе допускается не более " + MAX_INPUT_LENGTH
+                    + " символов. Сократите запись, например до 1e128.");
+        }
+
+        if (!DECIMAL.matcher(normalized).matches())
+        {
+            throw new EntryProblem(row, column, "ожидается число, например −2,5 или 1.2e−3.");
+        }
+
+        try {
+            double value = Double.parseDouble(normalized);
+
+            if (!Double.isFinite(value))
+            {
+                throw new EntryProblem(row, column, "число слишком велико; NaN и бесконечность запрещены.");
+            }
+
+            if (value == 0.0 && new BigDecimal(normalized).signum() != 0) {
+                throw new EntryProblem(row, column, "число слишком мало для double. Измените масштаб данных.");
+            }
+
+            return value;
+        } catch (NumberFormatException exception)
+        {
+            throw new EntryProblem(row, column, "некорректное десятичное число.");
+        }
+    }
+}
+Файл GaussianEliminator.java
+package studio.determinant.engine;
+
+import studio.determinant.matrix.SquareArray;
+import studio.determinant.trace.EliminationReport;
+import studio.determinant.trace.MathText;
+import studio.determinant.trace.OperationKind;
+import studio.determinant.trace.TraceFrame;
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+public final class GaussianEliminator {
+    public static final double EPSILON = 1e-12;
+
+    public EliminationReport evaluate(SquareArray source) {
+        Objects.requireNonNull(source, "Матрица не задана.");
+        int n = source.order();
+        double[][] work = source.copyCells();
+        double[] scales = columnScales(work);
+        double tolerance = EPSILON * n;
+        List<TraceFrame> frames = new ArrayList<>();
+        append(frames, OperationKind.INPUT, "Сохраняем исходную матрицу A. Преобразования выполняются над её копией.",
+                work, -1, -1, null, -1, null);
+        int swaps = 0;
+        int eliminations = 0;
+        boolean singular = false;
+
+        for (int column = 0; column < n; column++) {
+            int chosen = column;
+
+            for (int row = column + 1; row < n; row++) {
+
+                if (Math.abs(work[row][column]) > Math.abs(work[chosen][column]))
+                {
+                    chosen = row;
+                }
+            }
+
+            double pivot = work[chosen][column];
+            append(frames, OperationKind.PIVOT,
+                    "Столбец " + (column + 1) + ": среди строк " + (column + 1) + "–" + n
+                            + " выбираем максимальный по модулю элемент a[" + (chosen + 1) + ", "
+                            + (column + 1) + "] = " + MathText.number(pivot) + ".",
+                    work, chosen, column, pivot, -1, null);
+
+            if (scales[column] <= 0.0 || Math.abs(pivot) / scales[column] <= tolerance)
+            {
+                singular = true;
+                for (int row = column; row < n; row++) {
+                    work[row][column] = 0.0;
+                }
+                append(frames, OperationKind.ZERO_COLUMN,
+                        "В необработанной части столбца " + (column + 1)
+                                + " все элементы равны нулю в пределах относительного порога "
+                                + MathText.number(tolerance) + " (масштаб столбца "
+                                + MathText.number(scales[column]) + "). Принимаем их за 0; det A ≈ 0. "
+                                + "Продолжаем, чтобы получить полную верхнюю треугольную матрицу.",
+                        work, column, column, 0.0, -1, null);
+                continue;
+            }
+
+            if (chosen != column)
+            {
+                double[] old = work[column];
+                work[column] = work[chosen];
+                work[chosen] = old;
+                swaps++;
+                append(frames, OperationKind.SWAP, "R" + (column + 1) + " ↔ R" + (chosen + 1) + ". Переставляем строки целиком. "
+                                + "Каждая перестановка меняет знак определителя; перестановок: " + swaps + ".",
+                        work, column, column, pivot, chosen, null);
+            }
+
+            for (int row = column + 1; row < n; row++) {
+
+                if (work[row][column] == 0.0) {
+                    continue;
+                }
+
+                double factor = work[row][column] / pivot;
+
+                if (factor == 0.0)
+                {
+                    throw new ArithmeticLimitException("Коэффициент исключения меньше диапазона double.");
+                }
+
+                for (int col = column + 1; col < n; col++)
+                {
+                    double next = eliminateEntry(factor, work[column][col], work[row][col]);
+                    work[row][col] = next;
+                    scales[col] = Math.max(scales[col], Math.abs(next));
+                }
+
+                work[row][column] = 0.0;
+                eliminations++;
+                append(frames, OperationKind.ELIMINATE,
+                        "R" + (row + 1) + " ← R" + (row + 1) + " − (" + MathText.number(factor)
+                                + ") · R" + (column + 1) + ". Коэффициент m = a[" + (row + 1) + ", "
+                                + (column + 1) + "] / a[" + (column + 1) + ", " + (column + 1)
+                                + "]. Такое преобразование не меняет определитель.",
+                        work, column, column, pivot, row, factor);
+            }
+        }
+
+        BigDecimal determinant = BigDecimal.valueOf(swaps % 2 == 0 ? 1 : -1);
+
+        for (int i = 0; i < n; i++)
+        {
+            determinant = determinant.multiply(BigDecimal.valueOf(work[i][i]), MathContext.DECIMAL128);
+        }
+
+        append(frames, OperationKind.FINISH,
+                "Получена верхняя треугольная матрица U. det A ≈ (−1)^s · u₁₁ · … · uₙₙ, где s = "
+                        + swaps + ". " + (singular ? "Нулевой диагональный элемент даёт det A ≈ 0."
+                        : "Итог: det A ≈ " + MathText.number(determinant) + "."),
+                work, -1, -1, null, -1, null);
+
+        return new EliminationReport(determinant, swaps, eliminations, singular, tolerance,
+                new SquareArray(work), frames);
+    }
+
+    private double eliminateEntry(double factor, double pivotEntry, double entry) {
+
+        double result = Math.fma(-factor, pivotEntry, entry);
+
+        if (!Double.isFinite(result))
+        {
+            throw new ArithmeticLimitException("Промежуточный элемент вышел за диапазон double.");
+        }
+
+        if (result == 0.0 && pivotEntry != 0.0) {
+
+            BigDecimal exactRemainder = new BigDecimal(entry)
+                    .subtract(new BigDecimal(factor).multiply(new BigDecimal(pivotEntry)));
+
+            if (exactRemainder.signum() != 0)
+            {
+                throw new ArithmeticLimitException("Ненулевой промежуточный элемент меньше диапазона double.");
+            }
+        }
+
+        return result;
+    }
+
+    private double[] columnScales(double[][] cells) {
+        double[] scales = new double[cells.length];
+
+        for (double[] row : cells)
+        {
+            for (int col = 0; col < cells.length; col++)
+            {
+                scales[col] = Math.max(scales[col], Math.abs(row[col]));
+            }
+        }
+
+        return scales;
+    }
+
+    private void append(List<TraceFrame> frames, OperationKind kind, String explanation, double[][] cells,
+                        int pivotRow, int pivotColumn, Double pivot, int affectedRow, Double factor)
+    {
+
+        frames.add(new TraceFrame(frames.size() + 1, kind, explanation, new SquareArray(cells),
+                pivotRow, pivotColumn, pivot, affectedRow, factor));
+    }
+}
+Файл ArithmeticLimitException.java
+package studio.determinant.engine;
+
+public final class ArithmeticLimitException extends ArithmeticException
+{
+    public ArithmeticLimitException(String detail)
+    {
+        super(detail + " Измените масштаб элементов матрицы и повторите вычисление.");
+    }
+}
+Файл TraceFrame.java
+package studio.determinant.trace;
+
+import studio.determinant.matrix.SquareArray;
+
+public record TraceFrame(int number, OperationKind kind, String explanation, SquareArray matrix,
+                         int pivotRow, int pivotColumn, Double pivotValue,
+                         int affectedRow, Double factor) { }
+Файл OperationKind.java
+package studio.determinant.trace;
+
+public enum OperationKind {
+    INPUT("Исходная матрица"),
+    PIVOT("Выбор главного элемента"),
+    SWAP("Перестановка строк"),
+    ELIMINATE("Исключение элемента"),
+    ZERO_COLUMN("Численно нулевой столбец"),
+    FINISH("Результат вычисления");
+
+    private final String caption;
+
+    OperationKind(String caption) { this.caption = caption; }
+
+    public String caption() { return caption; }
+}
+Файл MathText.java
+package studio.determinant.trace;
+
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
+
+public final class MathText {
+    private static final MathContext DISPLAY = new MathContext(8, RoundingMode.HALF_UP);
+
+    private MathText() { }
+
+    public static String number(double value) { return number(BigDecimal.valueOf(value)); }
+
+    public static String number(BigDecimal value) {
+        return format(value.round(DISPLAY));
+    }
+
+    public static String cell(double value) {
+        return format(BigDecimal.valueOf(value).round(new MathContext(5, RoundingMode.HALF_UP)));
+    }
+
+    private static String format(BigDecimal value) {
+        BigDecimal rounded = value.stripTrailingZeros();
+        int exponent = rounded.precision() - rounded.scale() - 1;
+        String text = rounded.signum() == 0 ? "0"
+                : exponent >= 8 || exponent <= -5 ? rounded.toString() : rounded.toPlainString();
+
+        return text.replace('.', ',').replace("E+", "e+").replace("E-", "e−");
+    }
+}
+Файл EliminationReport.java
+package studio.determinant.trace;
+
+import studio.determinant.matrix.SquareArray;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.StringJoiner;
+
+public record EliminationReport(BigDecimal determinant, int swaps, int eliminations, boolean numericallySingular, double relativeTolerance,
+                                SquareArray triangular, List<TraceFrame> frames) {
+
+    public EliminationReport { frames = List.copyOf(frames); }
+
+    public int transformations() { return swaps + eliminations; }
+
+    public String diagonalFormula()
+    {
+        StringJoiner product = new StringJoiner(" · ");
+
+        for (int i = 0; i < triangular.order(); i++) {
+            product.add("(" + MathText.number(triangular.at(i, i)) + ")");
+        }
+
+        return "det A ≈ (−1)^" + swaps + " · " + product + " = " + MathText.number(determinant);
+    }
+
+    public String signDescription()
+    {
+        return switch (determinant.signum())
+        {
+            case -1 -> "Отрицательный";
+            case 1 -> "Положительный";
+            default -> "Нулевой в пределах точности";
+        };
+    }
+}
+Файл StudySession.java
+package studio.determinant.workspace;
+
+import studio.determinant.engine.GaussianEliminator;
+import studio.determinant.trace.EliminationReport;
+import studio.determinant.trace.TraceFrame;
+import java.util.Optional;
+import studio.determinant.matrix.DecimalInput;
+import studio.determinant.matrix.SquareArray;
+import java.util.Arrays;
+import java.util.random.RandomGenerator;
+
+public final class StudySession {
+    private final GaussianEliminator engine;
+    private String[][] entries;
+    private EliminationReport report;
+    private int position;
+
+    public StudySession(GaussianEliminator engine) {
+        this.engine = engine;
+        load(Demonstration.GUIDED.matrix());
+    }
+
+    public int order() { return entries.length; }
+
+    public String entry(int row, int col) { return entries[row][col]; }
+
+    public void edit(int row, int col, String text) { entries[row][col] = text == null ? "" : text; invalidate(); }
+
+
+
+
+    public void load(Demonstration example) { load(example.matrix()); invalidate(); }
+
+    public void calculate()
+    {
+        invalidate();
+        report = engine.evaluate(toMatrix());
+    }
+
+    public Optional<EliminationReport> report() { return Optional.ofNullable(report); }
+
+    public Optional<TraceFrame> frame() {
+        return report == null ? Optional.empty() : Optional.of(report.frames().get(position));
+    }
+
+    public int position() { return position; }
+
+    public void seek(int index) {
+        position = report == null ? 0 : Math.clamp(index, 0, report.frames().size() - 1);
+    }
+
+    private void invalidate() { report = null; position = 0; }
+    public void resize(int order) {
+        SquareArray.requireOrder(order);
+        String[][] next = new String[order][order];
+        for (int row = 0; row < order; row++) {
+            for (int col = 0; col < order; col++) {
+                next[row][col] = row < order() && col < order() ? entries[row][col] : "0";
+            }
+        }
+        entries = next;
+        invalidate();
+    }
+
+    public void clear() {
+        for (String[] row : entries) { Arrays.fill(row, ""); }
+        invalidate();
+    }
+
+    public void randomize(RandomGenerator random) {
+        for (String[] row : entries) {
+            for (int col = 0; col < row.length; col++) { row[col] = Integer.toString(random.nextInt(-9, 10)); }
+        }
+        invalidate();
+    }
+
+    private void load(SquareArray matrix) {
+        entries = new String[matrix.order()][matrix.order()];
+        for (int row = 0; row < order(); row++) {
+            for (int col = 0; col < order(); col++) {
+                entries[row][col] = Double.toString(matrix.at(row, col));
+            }
+        }
+    }
+
+    private SquareArray toMatrix() {
+        double[][] cells = new double[order()][order()];
+        for (int row = 0; row < order(); row++) {
+            for (int col = 0; col < order(); col++) {
+                cells[row][col] = DecimalInput.parse(entries[row][col], row, col);
+            }
+        }
+        return new SquareArray(cells);
+    }
+}
+Файл Demonstration.java
+package studio.determinant.workspace;
+
+import studio.determinant.matrix.SquareArray;
+
+public enum Demonstration {
+    GUIDED("Разбор 3 × 3", "Матрица с перестановками и исключением. Ожидаемый определитель: 45.",
+            new double[][]{{2, 1, 3}, {4, -1, 2}, {1, 5, 0}}),
+    SWAP("Перестановка строк", "Нулевая первая опора: меняем строки. Ожидаемый определитель: −6.",
+            new double[][]{{0, 2}, {3, 4}}),
+    DEPENDENT("Зависимые строки", "Вторая строка вдвое больше первой. Ожидаемый определитель: 0.",
+            new double[][]{{1, 2, 3}, {2, 4, 6}, {1, 0, 1}}),
+    FRACTIONS("Дробные значения", "Положительные и отрицательные дроби. Ожидаемый определитель: 2,875.",
+            new double[][]{{0.5, 1.25}, {-2, 0.75}}),
+    IDENTITY("Единичная 4 × 4", "Единицы на диагонали. Ожидаемый определитель: 1.",
+            new double[][]{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}});
+
+    private final String title;
+    private final String explanation;
+    private final SquareArray matrix;
+
+    Demonstration(String title, String explanation, double[][] cells) {
+        this.title = title;
+        this.explanation = explanation;
+        matrix = new SquareArray(cells);
+    }
+
+    @Override public String toString() { return title; }
+
+    public String explanation() { return explanation; }
+
+    public SquareArray matrix() { return matrix; }
+}
+Файл PracticeSession.java
+package studio.determinant.workspace;
+
+import studio.determinant.matrix.DecimalInput;
+import studio.determinant.matrix.SquareArray;
+import java.math.BigDecimal;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public final class PracticeSession {
+    public record Exercise(String title, String hint, SquareArray matrix, BigDecimal answer) {
+        @Override public String toString() { return title; }
+    }
+    public enum Verdict { CORRECT, INCORRECT, ALREADY_SOLVED }
+    private final List<Exercise> exercises = List.of(
+        task("1. Определитель второго порядка", "Используйте разность произведений диагоналей.", new double[][]{{3, 2}, {1, 3}}, "7"),
+        task("2. Знак при перестановке", "Обратите внимание на нулевой первый элемент.", new double[][]{{0, 2}, {3, 4}}, "-6"),
+        task("3. Зависимые строки", "Сравните первую и вторую строки.", new double[][]{{1, 2, 3}, {2, 4, 6}, {1, 0, 1}}, "0"),
+        task("4. Треугольная матрица", "Умножьте элементы главной диагонали.", new double[][]{{2, 1, 3}, {0, 3, 4}, {0, 0, 4}}, "24"),
+        task("5. Исключение элементов", "Подойдут преобразования строк или разложение по первой строке.", new double[][]{{2, 1, 0}, {0, 3, 1}, {1, 0, 2}}, "13"),
+        task("6. Четвёртый порядок", "Проследите знак произведения диагональных элементов.", new double[][]{{-1, 2, 0, 1}, {0, 2, 1, 0}, {0, 0, 3, 5}, {0, 0, 0, 4}}, "-24")
+    );
+    private final Set<Integer> solved = new HashSet<>();
+    private int index;
+    private int attempts;
+
+    private static Exercise task(String title, String hint, double[][] cells, String answer) {
+        return new Exercise(title, hint, new SquareArray(cells), new BigDecimal(answer));
+    }
+    public List<Exercise> exercises() { return exercises; }
+    public Exercise current() { return exercises.get(index); }
+    public int index() { return index; }
+    public int attempts() { return attempts; }
+    public int solvedCount() { return solved.size(); }
+    public void select(int index) {
+        if (index < 0 || index >= exercises.size()) { throw new IllegalArgumentException("Задание не найдено."); }
+        this.index = index;
+    }
+    public void next() { index = (index + 1) % exercises.size(); }
+    public Verdict check(String text) {
+        DecimalInput.parse(text, 0, 0);
+        if (solved.contains(index)) { return Verdict.ALREADY_SOLVED; }
+        BigDecimal entered = new BigDecimal(text.strip().replace('−', '-').replace(',', '.')).stripTrailingZeros();
+        BigDecimal expected = current().answer();
+        BigDecimal tolerance = expected.abs().max(BigDecimal.ONE).multiply(new BigDecimal("1e-8"));
+        attempts++;
+        if (entered.subtract(expected).abs().compareTo(tolerance) <= 0) {
+            solved.add(index);
+            return Verdict.CORRECT;
+        }
+        return Verdict.INCORRECT;
+    }
+}
+Файл StudioPane.java
+package studio.determinant.desktop;
+
+import javafx.geometry.Bounds;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.SplitPane;
+import javafx.scene.control.TextField;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import studio.determinant.matrix.SquareArray;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.VBox;
+import studio.determinant.matrix.EntryProblem;
+import studio.determinant.workspace.Demonstration;
+import studio.determinant.workspace.StudySession;
+import java.util.Random;
+
+public final class StudioPane extends BorderPane {
+    private final StudySession session;
+    private final InputGrid input = new InputGrid();
+    private final TracePanel trace;
+    private final ResultCard result = new ResultCard();
+    private final Label feedback = new Label();
+    private final ComboBox<Integer> order = new ComboBox<>();
+    private final ComboBox<Demonstration> examples = new ComboBox<>();
+    private final ScrollPane editorScroll = new ScrollPane(input);
+    private final Random random = new Random();
+    private boolean synchronizing;
+
+    public StudioPane(StudySession session)
+    {
+        this.session = session;
+        trace = new TracePanel(session);
+        getStyleClass().add("studio-root");
+        setPadding(new Insets(24, 26, 22, 26));
+        setTop(header());
+        VBox editing = editor();
+        SplitPane split = new SplitPane(editing, trace);
+        split.getStyleClass().add("workspace-split");
+        split.setDividerPositions(0.39);
+        BorderPane calculation = new BorderPane(split);
+        calculation.setBottom(result);
+        Tab calculationTab = new Tab("Вычисление", calculation);
+        TabPane tabs = new TabPane(calculationTab);
+        tabs.setId("workspace-tabs");
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.getTabs().add(new Tab("Тренировка", new PracticePane(matrix -> {
+            loadExercise(matrix);
+            tabs.getSelectionModel().select(calculationTab);
+        })));
+        tabs.getTabs().add(new Tab("Теория", new TheoryPane()));
+        setCenter(tabs);
+        BorderPane.setMargin(split, new Insets(22, 0, 18, 0));
+        rebuildInput();
+        feedback.setText(Demonstration.GUIDED.explanation());
+    }
+
+    private HBox header()
+    {
+        Label brand = new Label("◈  DETERMINANT STUDIO");
+        brand.getStyleClass().add("brand");
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        Label orderLabel = new Label("Размер матрицы");
+        orderLabel.getStyleClass().add("field-label");
+        for (int n = 1; n <= 10; n++) { order.getItems().add(n); }
+        order.setValue(session.order());
+        order.setId("matrix-order");
+        order.setAccessibleText("Размер квадратной матрицы от 1 до 10");
+        order.setPrefWidth(124);
+        order.setConverter(new javafx.util.StringConverter<>() {
+            @Override public String toString(Integer value) { return value == null ? "" : value + " × " + value; }
+            @Override public Integer fromString(String text) { return Integer.valueOf(text); }
+        });
+        order.setOnAction(event -> {
+            if (!synchronizing && order.getValue() != null) {
+                session.resize(order.getValue());
+                rebuildInput();
+                invalidateView("Размер изменён. Сохранены элементы в пределах новой матрицы.");
+            }
+        });
+        VBox dimension = new VBox(7, orderLabel, order);
+        dimension.setAlignment(Pos.CENTER_LEFT);
+        HBox header = new HBox(20, brand, spacer, dimension);
+        header.setAlignment(Pos.CENTER_LEFT);
+
+        return header;
+    }
+
+    private VBox editor() {
+        Label title = new Label("Ваша матрица A");
+        title.getStyleClass().add("section-title");
+        Label hint = new Label("Введите числа. Для дробей подойдёт точка или запятая; например, −2,5.");
+        hint.getStyleClass().add("muted");
+        hint.setWrapText(true);
+        hint.setMinHeight(Region.USE_PREF_SIZE);
+        Button clear = button("Очистить", "clear-matrix", () -> {
+            session.clear(); rebuildInput(); invalidateView("Поля очищены. Заполните каждую ячейку перед вычислением.");
+        });
+        Button randomize = button("Случайные числа", "random-matrix", () -> {
+            session.randomize(random); rebuildInput(); invalidateView("Матрица заполнена целыми числами от −9 до 9.");
+        });
+        HBox tools = new HBox(8, clear, randomize);
+        editorScroll.setFitToWidth(true);
+        editorScroll.setFitToHeight(true);
+        editorScroll.setMinHeight(90);
+        editorScroll.setPannable(true);
+        editorScroll.getStyleClass().add("editor-surface");
+        VBox.setVgrow(editorScroll, Priority.ALWAYS);
+        Label examplesTitle = new Label("ГОТОВЫЕ ПРИМЕРЫ");
+        examplesTitle.getStyleClass().add("eyebrow");
+        examples.getItems().setAll(Demonstration.values());
+        examples.setPromptText("Выберите учебный пример");
+        examples.setId("matrix-example");
+        examples.setMaxWidth(Double.MAX_VALUE);
+        examples.setOnAction(event -> {
+            if (!synchronizing && examples.getValue() != null) {
+                Demonstration demo = examples.getValue();
+                session.load(demo);
+                rebuildInput();
+                invalidateView(demo.explanation());
+            }
+        });
+        feedback.getStyleClass().add("feedback");
+        feedback.setId("input-feedback");
+        feedback.setWrapText(true);
+        feedback.setMinHeight(55);
+        Button calculate = button("Вычислить определитель", "calculate", this::calculate);
+        calculate.getStyleClass().addAll("primary-button", "calculate-button");
+        calculate.setDefaultButton(true);
+        calculate.setMaxWidth(Double.MAX_VALUE);
+        VBox card = new VBox(9, title, hint, tools, editorScroll, examplesTitle, examples, feedback, calculate);
+        card.getStyleClass().add("work-card");
+        card.setMinWidth(330);
+
+        return card;
+    }
+
+    private void loadExercise(SquareArray matrix) {
+        session.resize(matrix.order());
+        for (int row = 0; row < matrix.order(); row++) {
+            for (int col = 0; col < matrix.order(); col++) {
+                session.edit(row, col, Double.toString(matrix.at(row, col)));
+            }
+        }
+        rebuildInput();
+        invalidateView("Загружено тренировочное задание. Ниже доступен его пошаговый разбор.");
+        calculate();
+    }
+
+    private void calculate() {
+
+        input.clearProblems();
+        feedback.getStyleClass().remove("error-feedback");
+
+        try {
+            session.calculate();
+            result.show(session.report().orElseThrow());
+            trace.refresh(false);
+            feedback.setText("Готово. Справа — исходный шаг; переходите дальше, чтобы увидеть каждое преобразование.");
+        }
+        catch (EntryProblem problem) {
+            showError(problem.getMessage());
+            TextField field = input.markProblem(problem);
+            reveal(field);
+        }
+        catch (IllegalArgumentException | ArithmeticException exception) {
+            showError(exception.getMessage());
+        }
+    }
+
+    private void rebuildInput() {
+        synchronizing = true;
+        order.setValue(session.order());
+        input.rebuild(session, () -> invalidateView("Матрица изменена. Вычислите определитель для обновления шагов."));
+        synchronizing = false;
+    }
+
+    private void invalidateView(String message) {
+        result.reset();
+        trace.refresh(false);
+        feedback.getStyleClass().remove("error-feedback");
+        feedback.setText(message);
+        synchronizing = true;
+        examples.getSelectionModel().clearSelection();
+        synchronizing = false;
+    }
+
+    private void showError(String message) {
+        result.reset();
+        trace.refresh(false);
+        feedback.setText(message);
+        feedback.getStyleClass().add("error-feedback");
+    }
+
+    private void reveal(TextField field) {
+        Bounds bounds = field.getBoundsInParent();
+        double horizontal = input.getWidth() - editorScroll.getViewportBounds().getWidth();
+        double vertical = input.getHeight() - editorScroll.getViewportBounds().getHeight();
+
+        if (horizontal > 0) { editorScroll.setHvalue(Math.clamp((bounds.getMinX() - 30) / horizontal, 0, 1)); }
+
+        if (vertical > 0) { editorScroll.setVvalue(Math.clamp((bounds.getMinY() - 30) / vertical, 0, 1)); }
+    }
+
+    private Button button(String text, String id, Runnable action) {
+        Button button = new Button(text);
+        button.setId(id);
+        button.setOnAction(event -> action.run());
+
+        return button;
+    }
+}
+Файл InputGrid.java
+package studio.determinant.desktop;
+
+import javafx.css.PseudoClass;
+import javafx.geometry.Pos;
+import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
+import javafx.scene.layout.GridPane;
+import studio.determinant.matrix.EntryProblem;
+import studio.determinant.matrix.DecimalInput;
+import studio.determinant.workspace.StudySession;
+
+final class InputGrid extends GridPane {
+    private static final PseudoClass INVALID = PseudoClass.getPseudoClass("invalid");
+    private TextField[][] fields = new TextField[0][0];
+
+    InputGrid() { setHgap(7); setVgap(7); setAlignment(Pos.CENTER); getStyleClass().add("input-grid"); }
+
+    void rebuild(StudySession session, Runnable onEdit) {
+        getChildren().clear();
+        fields = new TextField[session.order()][session.order()];
+
+        for (int col = 0; col < session.order(); col++) { add(axis(Integer.toString(col + 1)), col + 1, 0); }
+
+        for (int row = 0; row < session.order(); row++)
+        {
+            add(axis("R" + (row + 1)), 0, row + 1);
+
+            for (int col = 0; col < session.order(); col++) {
+                int r = row;
+                int c = col;
+
+                TextField field = new TextField(session.entry(row, col));
+                field.setId("entry-" + row + "-" + col);
+                field.setAccessibleText("Строка " + (row + 1) + ", столбец " + (col + 1));
+                field.getStyleClass().add("matrix-input");
+                field.setPrefWidth(64);
+                field.setMinWidth(64);
+                field.setMaxWidth(64);
+                field.setAlignment(Pos.CENTER);
+                field.setTooltip(new Tooltip("a[" + (row + 1) + ", " + (col + 1)
+                        + "] · точка или запятая · до " + DecimalInput.MAX_INPUT_LENGTH + " символов в числе"));
+
+                field.textProperty().addListener((observable, oldValue, newValue) -> {
+                    field.pseudoClassStateChanged(INVALID, false);
+                    session.edit(r, c, newValue);
+                    onEdit.run();
+                });
+                fields[row][col] = field;
+                add(field, col + 1, row + 1);
+            }
+        }
+    }
+
+    TextField markProblem(EntryProblem problem) {
+        TextField field = fields[problem.row()][problem.column()];
+        field.pseudoClassStateChanged(INVALID, true);
+        field.requestFocus();
+        field.selectAll();
+
+        return field;
+    }
+
+    void clearProblems() {
+        for (TextField[] row : fields)
+        {
+            for (TextField field : row) { field.pseudoClassStateChanged(INVALID, false); }
+        }
+    }
+
+    private Label axis(String text) {
+        Label label = new Label(text);
+        label.getStyleClass().add("axis");
+        label.setAlignment(Pos.CENTER);
+        label.setMinWidth(28);
+        label.setMaxWidth(Double.MAX_VALUE);
+
+        return label;
+    }
+}
+Файл TracePanel.java
+package studio.determinant.desktop;
+
+import javafx.animation.FadeTransition;
+import javafx.geometry.Pos;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.ProgressBar;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
+import javafx.util.Duration;
+import studio.determinant.matrix.SquareArray;
+import studio.determinant.trace.EliminationReport;
+import studio.determinant.trace.MathText;
+import studio.determinant.trace.TraceFrame;
+import studio.determinant.workspace.StudySession;
+
+final class TracePanel extends VBox {
+    private final StudySession session;
+    private final StepGrid grid = new StepGrid();
+    private final Label title = new Label("Проследите за преобразованиями");
+    private final Label description = new Label();
+    private final Label detail = new Label();
+    private final Label counter = new Label("Шаги ещё не созданы");
+    private final ProgressBar progress = new ProgressBar(0);
+    private final StackPane canvas = new StackPane();
+    private final VBox empty;
+    private final ScrollPane scroll = new ScrollPane(canvas);
+    private final Button first;
+    private final Button previous;
+    private final Button next;
+    private final Button last;
+    private final FadeTransition transition = new FadeTransition(Duration.millis(140), grid);
+
+    TracePanel(StudySession session) {
+        this.session = session;
+        getStyleClass().add("work-card");
+        setSpacing(9);
+        setMinWidth(450);
+        title.getStyleClass().add("section-title");
+        title.setId("operation-title");
+        description.getStyleClass().add("explanation");
+        description.setWrapText(true);
+        description.setMinHeight(USE_PREF_SIZE);
+        description.setId("step-explanation");
+        detail.getStyleClass().add("operation-detail");
+        detail.setWrapText(true);
+        detail.setMinHeight(20);
+        Label illustration = new Label("[ aᵢⱼ ]");
+        illustration.getStyleClass().add("empty-matrix");
+        Label emptyHint = new Label("Выберите пример или введите свою матрицу.\nЗатем нажмите «Вычислить определитель».");
+        emptyHint.getStyleClass().add("muted");
+        emptyHint.setStyle("-fx-text-alignment: center;");
+        empty = new VBox(12, illustration, emptyHint);
+        empty.setAlignment(Pos.CENTER);
+
+        canvas.setMinSize(USE_COMPUTED_SIZE, USE_COMPUTED_SIZE);
+        scroll.setFitToWidth(true);
+        scroll.setFitToHeight(true);
+        scroll.setPannable(true);
+        scroll.getStyleClass().add("matrix-surface");
+        scroll.setMinHeight(90);
+        VBox.setVgrow(scroll, Priority.ALWAYS);
+        FlowPane legend = new FlowPane(10, 6,
+                legend("• Опорная строка", "legend-row"), legend("│ Столбец", "legend-column"),
+                legend("● Главный элемент", "legend-pivot"), legend("→ Исключение", "legend-target"),
+                legend("↔ Перестановка", "legend-swap"));
+        Label changed = new Label("Рамка — изменённое значение. Полное число — в подсказке при наведении.");
+        changed.getStyleClass().add("microcopy");
+        changed.setWrapText(true);
+        first = navigation("К началу", "first-step", () -> seek(0));
+        previous = navigation("Предыдущий шаг", "previous-step", () -> seek(session.position() - 1));
+        next = navigation("Следующий шаг", "next-step", () -> seek(session.position() + 1));
+        next.getStyleClass().add("primary-button");
+        last = navigation("К результату", "last-step", () -> seek(Integer.MAX_VALUE));
+        FlowPane controls = new FlowPane(8, 8, first, previous, next, last);
+        counter.getStyleClass().add("step-counter");
+        counter.setId("step-counter");
+        progress.setMaxWidth(Double.MAX_VALUE);
+        progress.setPrefHeight(5);
+        HBox.setHgrow(progress, Priority.ALWAYS);
+        HBox progressRow = new HBox(15, counter, progress);
+        progressRow.setAlignment(Pos.CENTER_LEFT);
+        getChildren().addAll(title, description, detail, scroll, legend, changed, controls, progressRow);
+        refresh(false);
+    }
+
+    void refresh(boolean animate) {
+        transition.stop();
+        grid.setOpacity(1);
+
+        if (session.report().isEmpty()) {
+            title.setText("Проследите за преобразованиями");
+            description.setText("Метод Гаусса превращает матрицу в верхнюю треугольную. "
+                    + "Здесь будут видны выбор опоры, перестановки и исключение элементов.");
+            detail.setText("Исходные данные сохраняются при вычислении");
+            canvas.getChildren().setAll(empty);
+            counter.setText("Шаги ещё не созданы");
+            progress.setProgress(0);
+            first.setDisable(true); previous.setDisable(true); next.setDisable(true); last.setDisable(true);
+            return;
+        }
+
+        EliminationReport report = session.report().orElseThrow();
+        TraceFrame frame = session.frame().orElseThrow();
+        SquareArray before = session.position() > 0 ? report.frames().get(session.position() - 1).matrix() : null;
+        title.setText(frame.kind().caption());
+        description.setText(frame.explanation());
+        detail.setText(frame.pivotValue() == null ? "A → U  ·  Исходная матрица → верхняя треугольная"
+                : "Опора: a[" + (frame.pivotRow() + 1) + ", " + (frame.pivotColumn() + 1) + "] = "
+                + MathText.number(frame.pivotValue()) + (frame.factor() == null ? ""
+                : "     Коэффициент m = " + MathText.number(frame.factor())));
+        grid.render(frame, before);
+        canvas.getChildren().setAll(grid);
+        counter.setText("Шаг " + frame.number() + " из " + report.frames().size());
+        progress.setProgress((double) session.position() / (report.frames().size() - 1));
+        first.setDisable(session.position() == 0);
+        previous.setDisable(session.position() == 0);
+        next.setDisable(session.position() == report.frames().size() - 1);
+        last.setDisable(next.isDisabled());
+
+        if (animate)
+        {
+            transition.setFromValue(0.65);
+            transition.setToValue(1);
+            transition.playFromStart();
+        }
+    }
+
+    private void seek(int index) { session.seek(index); refresh(true); }
+
+    private Button navigation(String text, String id, Runnable action) {
+        Button button = new Button(text);
+        button.setId(id);
+        button.setOnAction(event -> action.run());
+
+        return button;
+    }
+
+    private Label legend(String text, String style) {
+        Label label = new Label(text);
+        label.getStyleClass().addAll("legend-chip", style);
+
+        return label;
+    }
+}
+Файл StepGrid.java
+package studio.determinant.desktop;
+
+import javafx.geometry.Pos;
+import javafx.scene.control.Label;
+import javafx.scene.control.Tooltip;
+import javafx.scene.layout.GridPane;
+import studio.determinant.matrix.SquareArray;
+import studio.determinant.trace.MathText;
+import studio.determinant.trace.OperationKind;
+import studio.determinant.trace.TraceFrame;
+
+final class StepGrid extends GridPane {
+    StepGrid() { setHgap(6); setVgap(6); setAlignment(Pos.CENTER); getStyleClass().add("step-grid"); }
+
+    void render(TraceFrame frame, SquareArray before) {
+        getChildren().clear();
+
+        int size = frame.matrix().order();
+        double width = 100;
+        double height = size <= 4 ? 46 : 39;
+
+        for (int col = 0; col < size; col++) {
+            Label axis = label(Integer.toString(col + 1), "axis", width, 20);
+
+            if (col == frame.pivotColumn()) { axis.getStyleClass().add("active-axis");}
+
+            add(axis, col + 1, 0);
+        }
+
+        for (int row = 0; row < size; row++)
+        {
+            boolean swapped = frame.kind() == OperationKind.SWAP && (row == frame.pivotRow() || row == frame.affectedRow());
+            String prefix = swapped ? "↔ " : row == frame.affectedRow() ? "→ " : row == frame.pivotRow() ? "• " : "";
+            Label axis = label(prefix + "R" + (row + 1), "axis", 48, height);
+            axis.setId("row-marker-" + row);
+            add(axis, 0, row + 1);
+
+            for (int col = 0; col < size; col++)
+            {
+                double value = frame.matrix().at(row, col);
+                Label cell = label(MathText.cell(value), "step-cell", width, height);
+                cell.setId("step-" + row + "-" + col);
+                String role = "";
+
+                if (col == frame.pivotColumn()) { cell.getStyleClass().add("pivot-column"); role += ", опорный столбец"; }
+
+                if (row == frame.pivotRow()) { cell.getStyleClass().add("pivot-row"); role += ", опорная строка"; }
+
+                if (row == frame.affectedRow()) { cell.getStyleClass().add("affected-row"); role += ", изменяемая строка"; }
+
+                if (swapped) { cell.getStyleClass().add("swapped-row"); role += ", перестановка"; }
+
+                if (before != null && Double.compare(value, before.at(row, col)) != 0) { cell.getStyleClass().add("changed-cell"); }
+
+                if (row == frame.pivotRow() && col == frame.pivotColumn())
+                {
+                    cell.getStyleClass().add("pivot-cell");
+                    role += ", главный элемент";
+                }
+
+                if (frame.kind() == OperationKind.FINISH && row == col) { cell.getStyleClass().add("diagonal-cell"); }
+
+                String accessible = "a[" + (row + 1) + ", " + (col + 1) + "] = " + Double.toString(value) + role;
+                cell.setAccessibleText(accessible);
+                cell.setTooltip(new Tooltip(accessible));
+                add(cell, col + 1, row + 1);
+            }
+        }
+    }
+
+    private Label label(String text, String style, double width, double height) {
+
+        Label label = new Label(text);
+        label.getStyleClass().add(style);
+        label.setAlignment(Pos.CENTER);
+        label.setMinSize(width, height);
+        label.setPrefSize(width, height);
+        label.setMaxSize(width, height);
+
+        return label;
+    }
+}
+Файл ResultCard.java
+package studio.determinant.desktop;
+
+import javafx.geometry.Pos;
+import javafx.scene.control.Label;
+import javafx.scene.control.Tooltip;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
+import studio.determinant.trace.EliminationReport;
+import studio.determinant.trace.MathText;
+
+final class ResultCard extends HBox {
+    private final Label value = new Label("—");
+    private final Label sign = new Label("Здесь появится результат");
+    private final Label statistics = new Label("Перестановки: —    Преобразования: —");
+    private final Label formula = new Label("det A ≈ (−1)ˢ · u₁₁ · u₂₂ · … · uₙₙ");
+    private final Label note = new Label("s — число перестановок строк; uᵢᵢ — диагональ верхней треугольной матрицы.");
+
+    ResultCard() {
+        getStyleClass().add("result-card");
+        setSpacing(28);
+        setAlignment(Pos.CENTER_LEFT);
+        Label caption = new Label("ОПРЕДЕЛИТЕЛЬ A");
+        caption.getStyleClass().add("result-caption");
+
+        value.getStyleClass().add("result-value");
+        value.setId("determinant-value");
+        sign.getStyleClass().add("result-sign");
+
+        VBox outcome = new VBox(3, caption, value, sign);
+        outcome.setMinWidth(250);
+        outcome.setPrefWidth(270);
+
+        value.setMaxWidth(270);
+        statistics.getStyleClass().add("result-statistics");
+        formula.getStyleClass().add("result-formula");
+        formula.setId("diagonal-formula");
+        formula.setWrapText(true);
+        note.getStyleClass().add("result-note");
+        note.setWrapText(true);
+
+        VBox details = new VBox(7, statistics, formula, note);
+        HBox.setHgrow(details, Priority.ALWAYS);
+        details.setMinWidth(0);
+        getChildren().addAll(outcome, details);
+    }
+
+    void show(EliminationReport report) {
+        String formatted = "≈ " + MathText.number(report.determinant());
+
+        value.setText(formatted);
+        value.setStyle(formatted.length() > 13 ? "-fx-font-size: 22px;" : "");
+        value.setTooltip(new Tooltip(report.determinant().toString()));
+        sign.setText(report.signDescription());
+        statistics.setText("Перестановки: " + report.swaps() + "    Исключения: " + report.eliminations()
+                + "    Всего преобразований: " + report.transformations());
+        formula.setText(report.diagonalFormula());
+        note.setText(report.numericallySingular() ? "Матрица вырождена в пределах относительного порога " + MathText.number(report.relativeTolerance())
+                    + ". Кнопка «К результату» показывает её треугольную форму."
+                : "Прибавление кратной строки сохраняет определитель; перестановка меняет знак. «К результату» — треугольная форма.");
+    }
+
+    void reset() {
+        value.setText("—");
+        value.setStyle("");
+        value.setTooltip(null);
+        sign.setText("Здесь появится результат");
+        statistics.setText("Перестановки: —    Преобразования: —");
+        formula.setText("det A ≈ (−1)ˢ · u₁₁ · u₂₂ · … · uₙₙ");
+        note.setText("s — число перестановок строк; uᵢᵢ — диагональ верхней треугольной матрицы.");
+    }
+}
+Файл PracticePane.java
+package studio.determinant.desktop;
+
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TextField;
+import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.VBox;
+import studio.determinant.matrix.SquareArray;
+import studio.determinant.trace.MathText;
+import studio.determinant.workspace.PracticeSession;
+import java.util.function.Consumer;
+
+final class PracticePane extends ScrollPane {
+    private final PracticeSession session = new PracticeSession();
+    private final ComboBox<PracticeSession.Exercise> choice = new ComboBox<>();
+    private final GridPane matrix = new GridPane();
+    private final Label hint = new Label();
+    private final Label feedback = new Label();
+    private final Label statistics = new Label();
+    private final TextField answer = new TextField();
+
+    PracticePane(Consumer<SquareArray> openSolution) {
+        setId("practice-pane");
+        setFitToWidth(true);
+        Label title = new Label("Проверьте себя");
+        title.getStyleClass().add("section-title");
+        Label intro = label("Вычислите определитель самостоятельно и введите ответ. Подсказка помогает выбрать приём; для подробного разбора матрицу можно открыть на вкладке вычисления.");
+        choice.getItems().setAll(session.exercises());
+        choice.setId("practice-exercise");
+        choice.setMaxWidth(Double.MAX_VALUE);
+        choice.getSelectionModel().select(0);
+        choice.setOnAction(event -> { session.select(choice.getSelectionModel().getSelectedIndex()); refresh(); });
+        hint.setWrapText(true);
+        matrix.setHgap(12); matrix.setVgap(10); matrix.setAlignment(Pos.CENTER_LEFT);
+        answer.setPromptText("Ваш ответ: например, −6 или 2,5");
+        answer.setId("practice-answer");
+        answer.setMaxWidth(380);
+        Button check = new Button("Проверить ответ");
+        check.setId("practice-check"); check.getStyleClass().add("primary-button");
+        check.setOnAction(event -> check()); answer.setOnAction(event -> check());
+        Button next = new Button("Следующее задание");
+        next.setId("practice-next");
+        next.setOnAction(event -> choice.getSelectionModel().select((session.index() + 1) % session.exercises().size()));
+        Button solution = new Button("Пошаговый разбор");
+        solution.setId("practice-solution");
+        solution.setOnAction(event -> openSolution.accept(session.current().matrix()));
+        feedback.setId("practice-feedback"); feedback.setWrapText(true);
+        statistics.setId("practice-statistics"); statistics.setWrapText(true);
+        Label note = label("Ответ принимается с допуском 10⁻⁸ · max(1, |верный ответ|). Учитываются только числовые ответы; повторная проверка уже решённого задания не увеличивает счётчики. Результаты хранятся до закрытия программы. Просмотр разбора не засчитывает решение.");
+        note.getStyleClass().add("muted");
+        VBox body = new VBox(18, title, intro, choice, hint, matrix, answer,
+                new HBox(12, check, next, solution), feedback, statistics, note);
+        body.setPadding(new Insets(24)); body.setMaxWidth(1000);
+        setContent(body); refresh();
+    }
+    private Label label(String text) {
+        Label label = new Label(text); label.setWrapText(true); label.setMinHeight(Region.USE_PREF_SIZE); return label;
+    }
+    private void refresh() {
+        matrix.getChildren().clear(); SquareArray a = session.current().matrix();
+        for (int row = 0; row < a.order(); row++) {
+            for (int col = 0; col < a.order(); col++) {
+                Label value = new Label(MathText.number(a.at(row, col)));
+                value.setAlignment(Pos.CENTER); value.setMinSize(76, 42);
+                value.getStyleClass().add("step-cell"); matrix.add(value, col, row);
+            }
+        }
+        hint.setText(session.current().hint()); answer.clear();
+        feedback.setText("Введите ответ и нажмите «Проверить ответ»."); updateStatistics();
+    }
+    private void check() {
+        try {
+            feedback.setText(switch (session.check(answer.getText())) {
+                case CORRECT -> "Верно! Можно перейти к следующему заданию или просмотреть преобразования.";
+                case INCORRECT -> "Ответ пока неверен. Проверьте вычисления и знак определителя, затем попробуйте ещё раз.";
+                case ALREADY_SOLVED -> "Это задание уже решено; повторная проверка не меняет результат.";
+            });
+        } catch (IllegalArgumentException exception) {
+            feedback.setText("Введите конечное число; допустимы точка, запятая и запись вида 1e2.");
+        }
+        updateStatistics();
+    }
+    private void updateStatistics() {
+        statistics.setText("Решено заданий: " + session.solvedCount() + " из " + session.exercises().size()
+                + ". Числовых попыток: " + session.attempts() + ".");
+    }
+}
+Файл TheoryPane.java
+package studio.determinant.desktop;
+
+import javafx.geometry.Insets;
+import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.VBox;
+
+final class TheoryPane extends ScrollPane {
+    TheoryPane() {
+        setId("theory-pane"); setFitToWidth(true);
+        VBox body = new VBox(14); body.setPadding(new Insets(24)); body.setMaxWidth(1050);
+        heading(body, "Краткая теория");
+        text(body, "Определитель det A — число, связанное с квадратной матрицей A. Для матрицы первого порядка это её единственный элемент; для матрицы второго порядка det A = a₁₁a₂₂ − a₁₂a₂₁. Ненулевой определитель означает обратимость квадратной матрицы.");
+        heading(body, "Свойства строк");
+        text(body, "Перестановка двух строк меняет знак определителя. Прибавление к строке другой строки, умноженной на число, сохраняет его. Умножение одной строки на число умножает определитель на то же число. При линейной зависимости строк определитель равен нулю.");
+        heading(body, "Метод Гаусса");
+        text(body, "В каждом столбце выбирается главный элемент с наибольшим модулем среди оставшихся строк. Его строка переносится на диагональ, после чего из нижних строк вычитаются кратные опорной строки: Rᵢ ← Rᵢ − (aᵢₖ/aₖₖ)Rₖ. Элементы под диагональю последовательно обращаются в нуль.");
+        text(body, "Для верхней треугольной матрицы U определитель равен произведению её диагональных элементов. С учётом s перестановок строк получается det A ≈ (−1)ˢ · u₁₁ · u₂₂ · … · uₙₙ. Выбор главного элемента уменьшает риск деления на очень малое число, но не устраняет все ошибки округления.");
+        heading(body, "Разложение по строке и правило Саррюса");
+        text(body, "Разложение по строке суммирует произведения элементов на их алгебраические дополнения. Оно удобно для небольших матриц с нулями, но прямое рекурсивное вычисление быстро дорожает. Правило Саррюса применимо только к матрице 3 × 3; переносить его на четвёртый и последующие порядки нельзя.");
+        heading(body, "Точность и ограничения программы");
+        text(body, "Вводятся квадратные матрицы от 1 × 1 до 10 × 10; разрешены конечные числа, десятичная запятая или точка и экспоненциальная запись. Пустое поле не считается нулём. Преобразования выполняются в double, поэтому результат является приближённым.");
+        text(body, "Относительный порог равен 10⁻¹² · n, где n — порядок матрицы. Если модуль главного элемента относительно масштаба столбца не превышает порог, он считается нулевым в пределах точности. Это численное решение, а не доказательство точной вырожденности. Произведение диагонали вычисляется в BigDecimal с DECIMAL128, что расширяет диапазон результата, но не исправляет округления предыдущих преобразований.");
+        text(body, "Округление на экране служит только для чтения: в ячейках показывается до пяти значащих цифр, в итоговых подписях — до восьми. Полное сохранённое значение ячейки доступно во всплывающей подсказке. При изменении исходных данных прежние шаги сбрасываются; перед просмотром нужно снова выполнить расчёт.");
+        setContent(body);
+    }
+    private void heading(VBox body, String text) {
+        Label label = new Label(text); label.getStyleClass().add("section-title"); label.setWrapText(true);
+        label.setMinHeight(Region.USE_PREF_SIZE); body.getChildren().add(label);
+    }
+    private void text(VBox body, String text) {
+        Label label = new Label(text); label.setWrapText(true); label.setMinHeight(Region.USE_PREF_SIZE);
+        body.getChildren().add(label);
+    }
+}
+Файл EntryPoint.java
+package studio.determinant.launcher;
+
+import javafx.application.Application;
+
+public final class EntryPoint
+{
+    private EntryPoint() { }
+
+    public static void main(String[] args) { Application.launch(StudioApplication.class, args); }
+}
+Файл StudioApplication.java
+package studio.determinant.launcher;
+
+import javafx.application.Application;
+import javafx.geometry.Rectangle2D;
+import javafx.scene.Scene;
+import javafx.stage.Screen;
+import javafx.stage.Stage;
+import studio.determinant.desktop.StudioPane;
+import studio.determinant.engine.GaussianEliminator;
+import studio.determinant.workspace.StudySession;
+import java.util.Objects;
+
+public final class StudioApplication extends Application {
+    @Override public void start(Stage stage) {
+        StudioPane root = new StudioPane(new StudySession(new GaussianEliminator()));
+        Rectangle2D bounds = Screen.getPrimary().getVisualBounds();
+        Scene scene = new Scene(root, Math.min(1420, bounds.getWidth() - 60), Math.min(920, bounds.getHeight() - 80));
+        scene.getStylesheets().add(Objects.requireNonNull(StudioApplication.class.getResource("/studio.css")).toExternalForm());
+        stage.setTitle("Determinant Studio — определитель матрицы");
+        stage.setMinWidth(1000);
+        stage.setMinHeight(740);
+        stage.setScene(scene);
+        stage.show();
+    }
+}
+Файл studio.css
+.root {
+    -fx-font-family: "System";
+    -fx-font-weight: normal;
+    -fx-font-style: normal;
+    -fx-font-size: 13px;
+    -fx-text-fill: #253c36;
+    -fx-base: #ffffff;
+    -fx-accent: #26705b;
+    -fx-focus-color: #3a8b74;
+    -fx-faint-focus-color: #3a8b7420;
+}
+.studio-root { -fx-background-color: #f3f5f0; }
+.label { -fx-text-fill: #253c36; }
+.brand { -fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: #427261; }
+.muted { -fx-text-fill: #75827a; -fx-font-size: 12px; }
+.field-label { -fx-text-fill: #5f7267; -fx-font-size: 11px; }
+.workspace-split { -fx-background-color: transparent; -fx-padding: 0; -fx-border-width: 0; }
+.workspace-split > .split-pane-divider { -fx-background-color: transparent; -fx-padding: 0 8; }
+.workspace-split > .split-pane-divider > .horizontal-grabber { -fx-background-color: #cbd5ca; }
+.work-card {
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 16;
+    -fx-border-color: #e1e7dd;
+    -fx-border-radius: 16;
+    -fx-padding: 20;
+}
+.eyebrow { -fx-font-size: 10px; -fx-font-weight: bold; -fx-text-fill: #849185; }
+.section-title { -fx-font-size: 21px; -fx-font-weight: bold; -fx-text-fill: #294a3e; }
+.button, .combo-box {
+    -fx-background-color: #eef2ec;
+    -fx-background-radius: 8;
+    -fx-border-width: 0;
+    -fx-padding: 9 12;
+    -fx-text-fill: #335446;
+    -fx-cursor: hand;
+}
+.button:hover, .combo-box:hover { -fx-background-color: #e2e9df; }
+.button:focused, .combo-box:focused { -fx-border-color: #78a18d; -fx-border-width: 1; -fx-border-radius: 8; -fx-border-insets: -2; }
+.button:disabled { -fx-opacity: 0.38; }
+.primary-button { -fx-background-color: #276b55; -fx-text-fill: white; -fx-font-weight: bold; }
+.primary-button:hover { -fx-background-color: #19553f; }
+.calculate-button { -fx-padding: 13 12; -fx-font-size: 14px; }
+.combo-box { -fx-padding: 3 6; }
+.combo-box .list-cell { -fx-text-fill: #335446; -fx-padding: 8; }
+.combo-box-popup .list-cell:filled:hover, .combo-box-popup .list-cell:filled:selected { -fx-background-color: #dcebe1; -fx-text-fill: #1e513b; }
+.editor-surface, .editor-surface > .viewport { -fx-background-color: #f8f9f5; -fx-background-radius: 10; }
+.matrix-surface, .matrix-surface > .viewport { -fx-background-color: #fafbf8; -fx-background-radius: 10; }
+.scroll-pane { -fx-padding: 0; -fx-background-insets: 0; }
+.scroll-bar:horizontal, .scroll-bar:vertical { -fx-background-color: transparent; }
+.scroll-bar .thumb { -fx-background-color: #cbd6c9; -fx-background-radius: 5; }
+.input-grid, .step-grid { -fx-padding: 12; }
+.matrix-input {
+    -fx-font-family: "Menlo", "Consolas", monospace;
+    -fx-font-size: 14px;
+    -fx-padding: 8 4;
+    -fx-background-color: white;
+    -fx-background-radius: 7;
+    -fx-border-color: #dce3d8;
+    -fx-border-radius: 7;
+}
+.matrix-input:focused { -fx-border-color: #408567; -fx-effect: dropshadow(gaussian, #40856722, 6, 0, 0, 1); }
+.matrix-input:invalid { -fx-border-color: #bf5948; -fx-background-color: #fff1ed; }
+.axis { -fx-font-size: 10px; -fx-text-fill: #8a9588; }
+.active-axis { -fx-text-fill: #4279a1; -fx-font-weight: bold; }
+.feedback { -fx-font-size: 12px; -fx-text-fill: #697b6b; }
+.error-feedback { -fx-text-fill: #ae4737; }
+.explanation { -fx-font-size: 13px; -fx-text-fill: #63766a; }
+.operation-detail { -fx-font-family: "Menlo", "Consolas", monospace; -fx-font-size: 11px; -fx-text-fill: #4b775f; }
+.step-cell {
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 7;
+    -fx-border-radius: 7;
+    -fx-border-color: #e9ede5;
+    -fx-border-width: 1;
+    -fx-font-family: "Menlo", "Consolas", monospace;
+    -fx-font-size: 14px;
+    -fx-text-fill: #3f5746;
+}
+.pivot-column { -fx-background-color: #e4eff9; -fx-text-fill: #365e80; }
+.pivot-row { -fx-background-color: #e1eee2; -fx-text-fill: #365f3c; }
+.affected-row { -fx-background-color: #fcf0d9; -fx-text-fill: #876121; }
+.swapped-row { -fx-background-color: #efe8fa; -fx-text-fill: #735390; }
+.changed-cell { -fx-border-color: #bb9b64; -fx-border-width: 1.5; }
+.pivot-cell { -fx-background-color: #276b55; -fx-text-fill: white; -fx-font-weight: bold; -fx-border-color: #194e3d; -fx-border-width: 2; }
+.diagonal-cell { -fx-background-color: #e1eee2; -fx-text-fill: #23593d; -fx-font-weight: bold; }
+.legend-chip { -fx-padding: 4 7; -fx-background-radius: 5; -fx-font-size: 10px; }
+.legend-row { -fx-background-color: #e1eee2; -fx-text-fill: #365f3c; }
+.legend-column { -fx-background-color: #e4eff9; -fx-text-fill: #365e80; }
+.legend-pivot { -fx-background-color: #276b55; -fx-text-fill: white; }
+.legend-target { -fx-background-color: #fcf0d9; -fx-text-fill: #876121; }
+.legend-swap { -fx-background-color: #efe8fa; -fx-text-fill: #735390; }
+.microcopy { -fx-font-size: 10px; -fx-text-fill: #8b978b; }
+.empty-matrix { -fx-font-family: "Georgia", serif; -fx-font-size: 58px; -fx-text-fill: #9bad99; }
+.step-counter { -fx-font-size: 11px; -fx-text-fill: #6f826e; -fx-min-width: 95; }
+.progress-bar { -fx-background-color: transparent; -fx-pref-height: 5; }
+.progress-bar > .track { -fx-background-color: #eaf0e5; -fx-background-radius: 4; }
+.progress-bar > .bar { -fx-background-color: #64977b; -fx-background-radius: 4; -fx-padding: 2; -fx-background-insets: 0; }
+.result-card { -fx-background-color: #e6eddf; -fx-background-radius: 14; -fx-padding: 18 25; }
+.result-caption { -fx-font-size: 10px; -fx-text-fill: #6e8263; -fx-font-weight: bold; }
+.result-value { -fx-font-size: 31px; -fx-font-weight: bold; -fx-text-fill: #28583a; }
+.result-sign { -fx-font-size: 11px; -fx-text-fill: #5f7654; }
+.result-statistics { -fx-font-size: 11px; -fx-text-fill: #58744d; }
+.result-formula { -fx-font-family: "Menlo", "Consolas", monospace; -fx-font-size: 12px; -fx-text-fill: #325333; }
+.result-note { -fx-font-size: 11px; -fx-text-fill: #718468; }
+.tooltip { -fx-font-size: 12px; -fx-background-color: #294936; -fx-text-fill: white; -fx-background-radius: 6; }
+Файл pom.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>studio.determinant</groupId>
+    <artifactId>determinant-studio</artifactId>
+    <version>1.0.0</version>
+    <name>Determinant Studio</name>
+    <description>Интерактивная лаборатория определителей матриц</description>
+    <properties>
+        <maven.compiler.release>21</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <javafx.version>21.0.9</javafx.version>
+        <junit.version>5.13.4</junit.version>
+    </properties>
+    <dependencies>
+        <dependency>
+            <groupId>org.openjfx</groupId><artifactId>javafx-controls</artifactId><version>${javafx.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.openjfx</groupId><artifactId>javafx-swing</artifactId><version>${javafx.version}</version><scope>test</scope>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-clean-plugin</artifactId><version>3.4.1</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.4</version>
+                <configuration><useModulePath>false</useModulePath><excludes><exclude>**/*DesktopTest.java</exclude></excludes></configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version>
+            </plugin>
+            <plugin>
+                <groupId>org.openjfx</groupId><artifactId>javafx-maven-plugin</artifactId><version>0.0.8</version>
+                <configuration><mainClass>studio.determinant.launcher.EntryPoint</mainClass></configuration>
+            </plugin>
+        </plugins>
+    </build>
+    <profiles>
+        <profile>
+            <id>desktop-check</id>
+            <build><plugins><plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <excludes combine.self="override"/>
+                    <includes><include>**/*DesktopTest.java</include></includes>
+                    <forkCount>1</forkCount><reuseForks>true</reuseForks>
+                </configuration>
+            </plugin></plugins></build>
+        </profile>
+    </profiles>
+</project>
